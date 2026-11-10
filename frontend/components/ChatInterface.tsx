@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Send, Loader2, PanelLeft, FileText, Sun, Moon, Square, ArrowDown } from "lucide-react";
+import { Send, Loader2, PanelLeft, FileText, Sun, Moon, Square, ArrowDown, X, UploadCloud, Paperclip } from "lucide-react";
 import { Message, Citation, ChatSession } from "@/types";
 import { ChatMessage } from "./ChatMessage";
 import { EmptyState } from "./EmptyState";
@@ -9,9 +9,22 @@ import { FileUpload } from "./FileUpload";
 import { CitationDrawer } from "./CitationDrawer";
 import { Sidebar } from "./Sidebar";
 
+const getNextChatTitle = (existingSessions: ChatSession[]): string => {
+  const existingNumbers = existingSessions
+    .map((s) => {
+      const match = s.title.match(/^Chat\s*(\d+)$/i);
+      return match ? parseInt(match[1], 10) : 0;
+    })
+    .filter((n) => !isNaN(n) && n > 0);
+
+  const nextNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) + 1 : existingSessions.length + 1;
+  return `Chat ${nextNumber}`;
+};
+
+const SESSIONS_STORAGE_KEY = "docrag_chat_sessions_v2";
+
 export function ChatInterface() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [sessionCounter, setSessionCounter] = useState<number>(1);
   const [sessionId, setSessionId] = useState<string>(() => crypto.randomUUID());
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -27,21 +40,30 @@ export function ChatInterface() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const [showScrollDown, setShowScrollDown] = useState(false);
 
-  // Load chat sessions from localStorage on mount
+  // Load chat sessions from localStorage on mount & clean up any duplicate names
   useEffect(() => {
     try {
-      const savedSessions = localStorage.getItem("docrag_chat_sessions");
-      const savedCounter = localStorage.getItem("docrag_chat_counter");
-      if (savedCounter) {
-        setSessionCounter(parseInt(savedCounter, 10) || 1);
-      }
+      // Clear legacy storage from previous test sessions
+      localStorage.removeItem("docrag_chat_sessions");
+      const savedSessions = localStorage.getItem(SESSIONS_STORAGE_KEY);
       if (savedSessions) {
         const parsed: ChatSession[] = JSON.parse(savedSessions);
         if (parsed.length > 0) {
-          setSessions(parsed);
-          setSessionId(parsed[0].id);
-          setMessages(parsed[0].messages || []);
-          setCurrentDoc(parsed[0].currentDoc || null);
+          // Deduplicate any repeated titles (e.g. Chat 1, Chat 2, Chat 1)
+          const seenTitles = new Set<string>();
+          const cleaned = parsed.map((s, idx) => {
+            let title = s.title;
+            if (!title || seenTitles.has(title)) {
+              title = `Chat ${idx + 1}`;
+            }
+            seenTitles.add(title);
+            return { ...s, title };
+          });
+
+          setSessions(cleaned);
+          setSessionId(cleaned[0].id);
+          setMessages(cleaned[0].messages || []);
+          setCurrentDoc(cleaned[0].currentDoc || null);
           return;
         }
       }
@@ -53,16 +75,11 @@ export function ChatInterface() {
   // Save chat sessions to localStorage
   useEffect(() => {
     if (sessions.length > 0) {
-      localStorage.setItem("docrag_chat_sessions", JSON.stringify(sessions));
+      localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
     } else {
-      localStorage.removeItem("docrag_chat_sessions");
+      localStorage.removeItem(SESSIONS_STORAGE_KEY);
     }
   }, [sessions]);
-
-  // Save counter to localStorage
-  useEffect(() => {
-    localStorage.setItem("docrag_chat_counter", sessionCounter.toString());
-  }, [sessionCounter]);
 
   // Sync messages & currentDoc to active session in sessions list
   useEffect(() => {
@@ -136,6 +153,7 @@ export function ChatInterface() {
     stopGeneration();
     setSessionId(crypto.randomUUID());
     setMessages([]);
+    setCurrentDoc(null);
     setActiveCitation(null);
   };
 
@@ -166,6 +184,14 @@ export function ChatInterface() {
         startNewChat();
       }
     }
+  };
+
+  const handleClearAllChats = () => {
+    stopGeneration();
+    setSessions([]);
+    localStorage.removeItem("docrag_chat_sessions");
+    localStorage.removeItem(SESSIONS_STORAGE_KEY);
+    startNewChat();
   };
 
   const handleRenameSession = (id: string, newTitle: string) => {
@@ -235,7 +261,7 @@ export function ChatInterface() {
     // Auto-create Chat 1, Chat 2, etc. in Recent Chats when a chat starts
     const sessionExists = sessions.some((s) => s.id === sessionId);
     if (!sessionExists) {
-      const title = `Chat ${sessionCounter}`;
+      const title = getNextChatTitle(sessions);
       const newSession: ChatSession = {
         id: sessionId,
         title,
@@ -244,7 +270,6 @@ export function ChatInterface() {
         createdAt: Date.now(),
       };
       setSessions((prev) => [newSession, ...prev]);
-      setSessionCounter((prev) => prev + 1);
     }
 
     setMessages((prev) => [...prev, userMessage, assistantMessage]);
@@ -361,6 +386,7 @@ export function ChatInterface() {
         }}
         onDeleteSession={handleDeleteSession}
         onRenameSession={handleRenameSession}
+        onClearAll={handleClearAllChats}
         isOpen={isSidebarOpen}
       />
 
@@ -384,15 +410,37 @@ export function ChatInterface() {
 
             {/* Current Chat Title */}
             <span className="text-sm font-semibold text-text-primary hidden sm:inline-block">
-              {activeSession ? activeSession.title : `Chat ${sessionCounter}`}
+              {activeSession ? activeSession.title : getNextChatTitle(sessions)}
             </span>
 
-            {currentDoc && (
+            {currentDoc ? (
               <div className="flex items-center gap-2 text-sm text-text-primary bg-surface-02 border border-border-subtle px-3 py-1.5 rounded-full max-w-[200px] md:max-w-[400px] transition-all">
                 <FileText size={14} className="shrink-0 text-text-secondary" />
                 <span className="truncate">{currentDoc}</span>
                 <span className="text-green-500 text-xs font-medium shrink-0 flex items-center gap-1 border-l border-border-subtle pl-2 ml-1">✓ Ready</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentDoc(null);
+                    setSessions((prev) =>
+                      prev.map((s) => (s.id === sessionId ? { ...s, currentDoc: null } : s))
+                    );
+                  }}
+                  title="Detach document from this chat"
+                  className="hover:text-red-500 text-text-muted p-0.5 rounded transition-colors ml-1"
+                >
+                  <X size={13} />
+                </button>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowUpload(true)}
+                className="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-white bg-primary/10 hover:bg-primary border border-primary/30 px-3 py-1.5 rounded-full transition-all shadow-sm active:scale-95"
+              >
+                <UploadCloud size={14} />
+                <span>Upload Document</span>
+              </button>
             )}
           </div>
         </header>
@@ -455,6 +503,14 @@ export function ChatInterface() {
         <div className="border-t border-border-subtle bg-background p-4 relative z-0">
           <div className="max-w-4xl mx-auto">
             <div className="relative flex items-end bg-surface-01 border border-border-subtle rounded-2xl p-2 focus-within:border-primary/50 transition-all shadow-sm">
+              <button
+                type="button"
+                onClick={() => setShowUpload(true)}
+                title={currentDoc ? `Change document (currently: ${currentDoc})` : "Attach document"}
+                className="mb-0.5 p-2 text-text-muted hover:text-primary hover:bg-surface-02 rounded-xl transition-colors shrink-0"
+              >
+                <Paperclip size={18} />
+              </button>
               <textarea
                 ref={textareaRef}
                 value={input}

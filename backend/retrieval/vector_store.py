@@ -31,16 +31,16 @@ class VectorStore:
             metadata={"hnsw:space": "cosine"} # Use cosine similarity
         )
 
-    def add_chunks(self, chunks: list[dict]):
+    def add_chunks(self, chunks: list[dict], batch_size: int = 64):
         if not chunks:
             return
             
-        ids = [c["chunk_id"] for c in chunks]
-        texts = [c["text_content"] for c in chunks]
-        metadatas = [c["metadata"] for c in chunks]
-        
-        # Upsert automatically handles duplicate chunk IDs
-        self.collection.upsert(documents=texts, metadatas=metadatas, ids=ids)
+        for i in range(0, len(chunks), batch_size):
+            batch = chunks[i : i + batch_size]
+            ids = [c["chunk_id"] for c in batch]
+            texts = [c["text_content"] for c in batch]
+            metadatas = [c["metadata"] for c in batch]
+            self.collection.upsert(documents=texts, metadatas=metadatas, ids=ids)
 
     def search(self, query: str, top_k: int = 10, doc_name: str | None = None) -> dict:
         kwargs: dict = {

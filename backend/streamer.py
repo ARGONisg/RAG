@@ -43,11 +43,13 @@ async def sse_stream(
     standalone_query = await condense_question(query, history)
     logger.info("[%s] standalone query: %s (doc_filter=%s)", session_id, standalone_query, doc_name)
 
+    has_doc = bool(doc_name and doc_name.strip())
+
     # ── 2. Retrieve ────────────────────────────────────────────────────────
-    chunks = await retrieve_context(standalone_query, doc_name=doc_name)
+    chunks = await retrieve_context(standalone_query, doc_name=doc_name) if has_doc else []
 
     # ── 3. Stream tokens ───────────────────────────────────────────────────
-    async for token in stream_answer(standalone_query, chunks):
+    async for token in stream_answer(standalone_query, chunks, has_doc=has_doc):
         payload = TokenEvent(content=token).model_dump()
         yield json.dumps(payload)
 

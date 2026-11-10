@@ -74,6 +74,13 @@ async def upload_document(file: UploadFile = File(...)) -> UploadResponse:
             detail="Indexing pipeline encountered an error.",
         ) from exc
 
+    if chunks_indexed == 0:
+        logger.warning("Uploaded PDF %s has 0 extractable text chunks (scanned / image-only)", dest)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This PDF contains no extractable text. It is a scanned document or image-only file without an embedded OCR text layer. Please upload a digital PDF with selectable text.",
+        )
+
     return UploadResponse(
         status="success",
         filename=file.filename,

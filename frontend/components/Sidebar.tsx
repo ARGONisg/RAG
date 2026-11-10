@@ -11,6 +11,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, newTitle: string) => void;
+  onClearAll?: () => void;
   isOpen: boolean;
 }
 
@@ -21,6 +22,7 @@ export function Sidebar({
   onNewChat,
   onDeleteSession,
   onRenameSession,
+  onClearAll,
   isOpen,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -82,9 +84,21 @@ export function Sidebar({
       {/* Recent Chats List */}
       <div className={`px-4 pb-4 flex-1 overflow-y-auto ${!isOpen ? "items-center" : ""}`}>
         {isOpen && (
-          <h2 className="text-xs font-semibold text-text-muted mb-3 uppercase tracking-wider">
-            Recent Chats
-          </h2>
+          <div className="flex items-center justify-between mb-3 px-0.5">
+            <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">
+              Recent Chats
+            </h2>
+            {sessions.length > 0 && onClearAll && (
+              <button
+                type="button"
+                onClick={onClearAll}
+                title="Clear all recent chats"
+                className="text-[11px] text-text-muted hover:text-red-500 transition-colors font-medium cursor-pointer"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
         )}
 
         <div className="space-y-1">

@@ -1,6 +1,6 @@
 import re
 
-def chunk_text(pages: list[dict], max_chars: int = 512, overlap: int = 64) -> list[dict]:
+def chunk_text(pages: list[dict], max_chars: int = 1500, overlap: int = 200) -> list[dict]:
     """
     Recursively chunks text into semantic windows with defined overlap.
     Retains page metadata for citations.

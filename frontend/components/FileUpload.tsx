@@ -62,17 +62,26 @@ export function FileUpload({ onUploadSuccess, onCancel }: FileUploadProps) {
       });
 
       if (!response.ok) {
-        throw new Error("Upload failed");
+        let errMessage = "Upload failed";
+        try {
+          const errData = await response.json();
+          if (errData.detail) errMessage = errData.detail;
+        } catch (_) {}
+        throw new Error(errMessage);
       }
 
       const data = await response.json();
       if (data.status === "success") {
+        if (!data.chunks_indexed || data.chunks_indexed === 0) {
+          setError("This PDF contains no extractable text (it appears to be a scanned document or images). Please upload a digital PDF with selectable text.");
+          return;
+        }
         onUploadSuccess(data.filename, data.chunks_indexed);
       } else {
         throw new Error("Upload returned unexpected status");
       }
-    } catch (err) {
-      setError("Couldn't upload the document. Please check the file and try again.");
+    } catch (err: any) {
+      setError(err?.message || "Couldn't upload the document. Please check the file and try again.");
     } finally {
       setIsUploading(false);
     }
