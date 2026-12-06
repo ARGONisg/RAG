@@ -31,6 +31,15 @@ class VectorStore:
             metadata={"hnsw:space": "cosine"} # Use cosine similarity
         )
 
+    def delete_document(self, doc_name: str):
+        """Remove all existing chunks belonging to doc_name before re-indexing."""
+        if not doc_name:
+            return
+        try:
+            self.collection.delete(where={"source_file": doc_name})
+        except Exception:
+            pass
+
     def add_chunks(self, chunks: list[dict], batch_size: int = 64):
         if not chunks:
             return

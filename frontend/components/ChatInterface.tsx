@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Send, Loader2, PanelLeft, FileText, Sun, Moon, Square, ArrowDown, X, UploadCloud, Paperclip } from "lucide-react";
-import { Message, Citation, ChatSession } from "@/types";
+import { Send, Loader2, PanelLeft, FileText, Image as ImageIcon, Sun, Moon, Square, ArrowDown, X, UploadCloud, Paperclip, ScanText, AlertCircle } from "lucide-react";
+import { Message, Citation, ChatSession, DocumentProcessingJob } from "@/types";
 import { ChatMessage } from "./ChatMessage";
 import { EmptyState } from "./EmptyState";
 import { FileUpload } from "./FileUpload";
@@ -34,6 +34,8 @@ export function ChatInterface() {
   const [currentDoc, setCurrentDoc] = useState<string | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
+  const [docJobsBySession, setDocJobsBySession] = useState<Record<string, DocumentProcessingJob>>({});
+  const [docErrorsBySession, setDocErrorsBySession] = useState<Record<string, string>>({});
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -141,13 +143,124 @@ export function ChatInterface() {
     }
   };
 
-  const handleUploadSuccess = (filename: string, chunksIndexed: number) => {
+  const handleUploadStarted = (filename: string, jobId: string) => {
+    const targetSessionId = sessionId;
     setCurrentDoc(filename);
     setShowUpload(false);
+    setDocErrorsBySession((prev) => {
+      const next = { ...prev };
+      delete next[targetSessionId];
+      return next;
+    });
     setSessions((prev) =>
-      prev.map((s) => (s.id === sessionId ? { ...s, currentDoc: filename } : s))
+      prev.map((s) => (s.id === targetSessionId ? { ...s, currentDoc: filename } : s))
     );
+    setDocJobsBySession((prev) => ({
+      ...prev,
+      [targetSessionId]: {
+        jobId,
+        filename,
+        status: "checking_ocr",
+        message: "Checking file for OCR & text extraction...",
+        currentPage: 0,
+        totalPages: 0,
+        progressPercent: 5,
+        chunksIndexed: 0,
+        ocrUsed: false,
+      },
+    }));
   };
+
+  const handleUploadSuccess = (filename: string, chunksIndexed: number, ocrUsed = false) => {
+    const targetSessionId = sessionId;
+    setCurrentDoc(filename);
+    setShowUpload(false);
+    setDocErrorsBySession((prev) => {
+      const next = { ...prev };
+      delete next[targetSessionId];
+      return next;
+    });
+    setSessions((prev) =>
+      prev.map((s) => (s.id === targetSessionId ? { ...s, currentDoc: filename } : s))
+    );
+    setDocJobsBySession((prev) => ({
+      ...prev,
+      [targetSessionId]: {
+        jobId: "",
+        filename,
+        status: "completed",
+        message: `Ready (${chunksIndexed} chunks)`,
+        currentPage: 1,
+        totalPages: 1,
+        progressPercent: 100,
+        chunksIndexed,
+        ocrUsed,
+      },
+    }));
+  };
+
+  // Poll any active background OCR / indexing jobs
+  useEffect(() => {
+    const activeEntries = Object.entries(docJobsBySession).filter(([, job]) =>
+      job.jobId && ["queued", "checking_ocr", "running_ocr", "indexing"].includes(job.status)
+    );
+    if (activeEntries.length === 0) return;
+
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+    let cancelled = false;
+
+    const poll = async () => {
+      await Promise.all(
+        activeEntries.map(async ([sid, job]) => {
+          try {
+            const res = await fetch(`${apiBase}/api/v1/documents/status/${job.jobId}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (cancelled) return;
+
+            setDocJobsBySession((prev) => {
+              const existing = prev[sid];
+              if (!existing || existing.jobId !== job.jobId) return prev;
+              return {
+                ...prev,
+                [sid]: {
+                  jobId: data.job_id,
+                  filename: data.filename,
+                  status: data.status,
+                  message: data.message || "",
+                  currentPage: data.current_page ?? 0,
+                  totalPages: data.total_pages ?? 0,
+                  progressPercent: data.progress_percent ?? 0,
+                  chunksIndexed: data.chunks_indexed ?? 0,
+                  ocrUsed: !!data.ocr_used,
+                  error: data.error ?? null,
+                },
+              };
+            });
+
+            if (data.status === "failed") {
+              const errText =
+                data.error || "Failed to extract readable text from this file.";
+              setDocErrorsBySession((prev) => ({ ...prev, [sid]: errText }));
+              setSessions((prev) =>
+                prev.map((s) => (s.id === sid ? { ...s, currentDoc: null } : s))
+              );
+              setCurrentDoc((prevDoc) => (sid === sessionId ? null : prevDoc));
+            }
+          } catch (err) {
+            console.error("Error polling OCR status:", err);
+          }
+        })
+      );
+    };
+
+    poll();
+    const timer = setInterval(poll, 450);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [docJobsBySession, sessionId]);
 
   const startNewChat = () => {
     stopGeneration();
@@ -242,7 +355,7 @@ export function ChatInterface() {
   }, [activeCitation]);
 
   const sendMessage = async (text: string) => {
-    if (!text.trim() || isLoading) return;
+    if (!text.trim() || isLoading || isProcessingDoc) return;
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -364,6 +477,12 @@ export function ChatInterface() {
   };
 
   const activeSession = sessions.find((s) => s.id === sessionId);
+  const activeDocJob = docJobsBySession[sessionId] || null;
+  const isProcessingDoc =
+    !!activeDocJob &&
+    ["queued", "checking_ocr", "running_ocr", "indexing"].includes(activeDocJob.status);
+  const activeDocError = docErrorsBySession[sessionId] || null;
+  const isImageDocument = !!currentDoc && /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(currentDoc);
 
   return (
     <div className="flex h-screen bg-background text-text-primary overflow-hidden">
@@ -414,10 +533,32 @@ export function ChatInterface() {
             </span>
 
             {currentDoc ? (
-              <div className="flex items-center gap-2 text-sm text-text-primary bg-surface-02 border border-border-subtle px-3 py-1.5 rounded-full max-w-[200px] md:max-w-[400px] transition-all">
-                <FileText size={14} className="shrink-0 text-text-secondary" />
+              <div className={`flex items-center gap-2 text-sm text-text-primary bg-surface-02 border px-3 py-1.5 rounded-full max-w-[240px] md:max-w-[440px] transition-all ${isProcessingDoc ? "border-primary/50 shadow-[0_0_12px_rgba(255,107,0,0.15)]" : "border-border-subtle"}`}>
+                {isImageDocument ? (
+                  <ImageIcon size={14} className="shrink-0 text-primary" />
+                ) : (
+                  <FileText size={14} className="shrink-0 text-text-secondary" />
+                )}
                 <span className="truncate">{currentDoc}</span>
-                <span className="text-green-500 text-xs font-medium shrink-0 flex items-center gap-1 border-l border-border-subtle pl-2 ml-1">✓ Ready</span>
+                {isProcessingDoc && activeDocJob ? (
+                  <span className="text-primary text-xs font-medium shrink-0 flex items-center gap-1.5 border-l border-border-subtle pl-2 ml-1 animate-pulse">
+                    <Loader2 size={12} className="animate-spin" />
+                    {activeDocJob.status === "running_ocr"
+                      ? `OCR ${activeDocJob.progressPercent}%`
+                      : activeDocJob.status === "indexing"
+                        ? "Indexing..."
+                        : "Checking OCR..."}
+                  </span>
+                ) : (
+                  <span className="text-green-500 text-xs font-medium shrink-0 flex items-center gap-1 border-l border-border-subtle pl-2 ml-1">
+                    ✓ Ready
+                    {activeDocJob?.ocrUsed && (
+                      <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-primary/15 text-primary font-semibold">
+                        OCR
+                      </span>
+                    )}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -425,8 +566,18 @@ export function ChatInterface() {
                     setSessions((prev) =>
                       prev.map((s) => (s.id === sessionId ? { ...s, currentDoc: null } : s))
                     );
+                    setDocJobsBySession((prev) => {
+                      const next = { ...prev };
+                      delete next[sessionId];
+                      return next;
+                    });
+                    setDocErrorsBySession((prev) => {
+                      const next = { ...prev };
+                      delete next[sessionId];
+                      return next;
+                    });
                   }}
-                  title="Detach document from this chat"
+                  title="Detach file from this chat"
                   className="hover:text-red-500 text-text-muted p-0.5 rounded transition-colors ml-1"
                 >
                   <X size={13} />
@@ -439,11 +590,79 @@ export function ChatInterface() {
                 className="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-white bg-primary/10 hover:bg-primary border border-primary/30 px-3 py-1.5 rounded-full transition-all shadow-sm active:scale-95"
               >
                 <UploadCloud size={14} />
-                <span>Upload Document</span>
+                <span>Upload File</span>
               </button>
             )}
           </div>
         </header>
+
+        {activeDocError && (
+          <div className="bg-red-900/20 border-b border-red-500/30 px-6 py-2.5 flex items-center justify-between gap-4 text-xs text-red-300">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle size={15} className="text-red-400 shrink-0" />
+              <span className="truncate">{activeDocError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDocErrorsBySession((prev) => {
+                    const next = { ...prev };
+                    delete next[sessionId];
+                    return next;
+                  });
+                  setShowUpload(true);
+                }}
+                className="px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/30 text-red-200 font-medium transition-colors"
+              >
+                Try Again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDocErrorsBySession((prev) => {
+                    const next = { ...prev };
+                    delete next[sessionId];
+                    return next;
+                  });
+                }}
+                className="text-red-300 hover:text-white p-0.5"
+                aria-label="Dismiss error"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isProcessingDoc && messages.length > 0 && activeDocJob && (
+          <div className="bg-surface-01 border-b border-primary/30 px-6 py-2.5">
+            <div className="max-w-4xl mx-auto flex items-center gap-3">
+              <div className="relative w-7 h-7 rounded-md bg-surface-02 border border-primary/40 flex items-center justify-center overflow-hidden shrink-0">
+                <ScanText size={14} className="text-primary animate-pulse" />
+                <div className="absolute left-0.5 right-0.5 h-0.5 bg-primary animate-ocr-scan" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between text-xs mb-1">
+                  <span className="font-medium text-text-primary truncate">
+                    {activeDocJob.message || `Extracting text from ${activeDocJob.filename}...`}
+                  </span>
+                  <span className="font-mono text-primary font-semibold ml-2 shrink-0">
+                    {activeDocJob.progressPercent}%
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-surface-03 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-primary rounded-full transition-all duration-300 relative overflow-hidden"
+                    style={{ width: `${Math.max(8, activeDocJob.progressPercent)}%` }}
+                  >
+                    <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-ocr-shimmer" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <main 
           className="flex-1 overflow-y-auto relative bg-background" 
@@ -456,6 +675,7 @@ export function ChatInterface() {
           {showUpload ? (
             <div className="absolute inset-0 z-10 bg-background/95 backdrop-blur-sm flex items-center justify-center p-4">
               <FileUpload 
+                onUploadStarted={handleUploadStarted}
                 onUploadSuccess={handleUploadSuccess} 
                 onCancel={() => setShowUpload(false)} 
               />
@@ -463,6 +683,7 @@ export function ChatInterface() {
           ) : messages.length === 0 ? (
             <EmptyState 
               hasDocument={!!currentDoc} 
+              processingJob={activeDocJob}
               onUploadClick={() => setShowUpload(true)} 
               onExampleClick={(text) => sendMessage(text)} 
             />
@@ -519,9 +740,15 @@ export function ChatInterface() {
                   adjustTextareaHeight();
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder={currentDoc ? `Ask about "${currentDoc}"...` : "Upload a document to ask questions..."}
+                placeholder={
+                  isProcessingDoc
+                    ? `Checking & extracting OCR text from "${currentDoc}"...`
+                    : currentDoc
+                      ? `Ask about "${currentDoc}"...`
+                      : "Upload a PDF or image to ask questions..."
+                }
                 rows={1}
-                disabled={isLoading}
+                disabled={isLoading || isProcessingDoc}
                 className="w-full bg-transparent border-0 focus:outline-none resize-none px-3 py-2 text-text-primary placeholder:text-text-muted text-[15px] max-h-48"
               />
               {isLoading ? (
@@ -537,7 +764,7 @@ export function ChatInterface() {
                 <button
                   type="button"
                   onClick={() => sendMessage(input)}
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || isProcessingDoc}
                   className="mb-0.5 mr-0.5 p-2.5 bg-primary text-white rounded-xl disabled:bg-transparent disabled:text-text-muted hover:bg-primary-hover transition-colors shrink-0"
                 >
                   <Send size={18} />

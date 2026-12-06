@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from config import settings
 from schemas import CitationSource
@@ -18,33 +18,47 @@ from schemas import CitationSource
 logger = logging.getLogger(__name__)
 
 
-async def index_document(filepath: Path) -> int:
+async def index_document(
+    filepath: Path,
+    progress_callback: Optional[Callable[[str, int, int, str], None]] = None,
+) -> dict[str, Any]:
     """
-    Index a PDF document into the hybrid retrieval store (ChromaDB + BM25).
-    
+    Index a PDF or image document (with OCR) into the hybrid retrieval store
+    (ChromaDB + BM25).
+
     If settings.use_mock_retrieval is True, delegates to mock_services.
     Otherwise, executes retrieval.engine.index_document in a thread pool.
     """
     if settings.use_mock_retrieval:
         from mock_services import index_document as mock_index
-        return await mock_index(filepath)
+        chunks = await mock_index(filepath)
+        return {
+            "chunks_indexed": chunks,
+            "ocr_used": False,
+            "pages_processed": 1,
+        }
 
-    try:
-        from retrieval.engine import index_document as real_index
-        
-        # Offload synchronous parsing, embedding & indexing to thread pool
-        result = await asyncio.to_thread(real_index, str(filepath))
-        chunks_indexed = int(result.get("chunks_indexed", 0))
-        logger.info(
-            "Indexed %s with real pipeline: %d chunks",
-            filepath.name,
-            chunks_indexed,
-        )
-        return chunks_indexed
-    except Exception as exc:
-        logger.exception("Real indexing pipeline failed; falling back to mock")
-        from mock_services import index_document as mock_index
-        return await mock_index(filepath)
+    from retrieval.engine import index_document as real_index
+
+    # Offload synchronous parsing, OCR, embedding & indexing to thread pool
+    result = await asyncio.to_thread(
+        real_index, str(filepath), progress_callback=progress_callback
+    )
+    chunks_indexed = int(result.get("chunks_indexed", 0))
+    ocr_used = bool(result.get("ocr_used", False))
+    pages_processed = int(result.get("pages_processed", 0))
+    logger.info(
+        "Indexed %s with real pipeline: %d chunks (ocr_used=%s, pages=%d)",
+        filepath.name,
+        chunks_indexed,
+        ocr_used,
+        pages_processed,
+    )
+    return {
+        "chunks_indexed": chunks_indexed,
+        "ocr_used": ocr_used,
+        "pages_processed": pages_processed,
+    }
 
 
 async def get_relevant_context(

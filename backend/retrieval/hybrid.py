@@ -34,6 +34,23 @@ class BM25Index:
         with open(self.index_path, "wb") as f:
             pickle.dump({"corpus": self.corpus}, f)
 
+    def delete_document(self, doc_name: str):
+        """Remove all existing chunks belonging to doc_name before re-indexing."""
+        if not doc_name or not self.corpus:
+            return
+        filtered = [
+            c for c in self.corpus
+            if c.get("metadata", {}).get("source_file") != doc_name
+        ]
+        if len(filtered) != len(self.corpus):
+            self.corpus = filtered
+            if self.corpus:
+                tokenized_corpus = [c["text_content"].lower().split() for c in self.corpus]
+                self.bm25 = BM25Okapi(tokenized_corpus)
+            else:
+                self.bm25 = None
+            self.save()
+
     def add_chunks(self, chunks: list[dict]):
         existing_ids = {c["chunk_id"] for c in self.corpus}
         new_chunks = [c for c in chunks if c["chunk_id"] not in existing_ids]

@@ -57,6 +57,25 @@ class CitationsEvent(BaseModel):
 class UploadResponse(BaseModel):
     """POST /api/v1/documents/upload response body."""
 
-    status: str = "success"
+    status: str = "processing"
+    job_id: str | None = None
     filename: str
-    chunks_indexed: int
+    chunks_indexed: int = 0
+    ocr_used: bool = False
+    pages_processed: int = 1
+
+
+class DocumentJobStatus(BaseModel):
+    """GET /api/v1/documents/status/{job_id} response body."""
+
+    job_id: str
+    filename: str
+    status: str  # queued | checking_ocr | running_ocr | indexing | completed | failed
+    message: str = ""
+    current_page: int = 0
+    total_pages: int = 0
+    progress_percent: int = 0
+    chunks_indexed: int = 0
+    ocr_used: bool = False
+    pages_processed: int = 0
+    error: str | None = None

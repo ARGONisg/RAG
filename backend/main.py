@@ -40,6 +40,9 @@ async def lifespan(app: FastAPI):
         from retrieval.engine import vector_store, reranker
         _ = vector_store.search("warmup", top_k=1)
         _ = reranker.rerank("warmup", [{"chunk_id": "0", "text_content": "warmup", "metadata": {}}], top_k=1)
+        if settings.enable_ocr:
+            from retrieval.ocr import get_ocr_engine
+            _ = get_ocr_engine()
         logger.info("Local models successfully warmed up!")
     except Exception as exc:
         logger.warning("Model pre-warming skipped or encountered non-fatal error: %s", exc)
