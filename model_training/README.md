@@ -10,7 +10,8 @@ This directory contains the complete end-to-end Machine Learning pipeline to fin
 model_training/
 ├── generate_dataset.py      # Generates 50 synthetic RAG grounding examples
 ├── dataset.json             # Synthetic training dataset
-├── train_unsloth.ipynb      # Unsloth QLoRA notebook using native Llama-3 Chat Template
+├── training_documents/      # Source documents for model training
+├── train_unsloth.ipynb       # Unsloth QLoRA notebook using native Llama-3 Chat Template
 ├── train_unsloth.py         # Headless CLI equivalent using native Llama-3 Chat Template
 ├── Modelfile                # Ollama definition with native Llama-3 template & strict prompt
 ├── serve.sh                 # Deployment script (builds Ollama model & verifies API)
