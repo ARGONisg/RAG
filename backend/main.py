@@ -8,6 +8,7 @@ FastAPI application entry point.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import logging
 import sys
 import traceback
@@ -29,6 +30,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# ── Lifespan (Pre-warm local models on startup) ─────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Pre-warm local embedding and reranker models so user queries don't lag."""
+    logger.info("Pre-warming local models for fast query response...")
+    try:
+        from retrieval.engine import vector_store, reranker
+        _ = vector_store.search("warmup", top_k=1)
+        _ = reranker.rerank("warmup", [{"chunk_id": "0", "text_content": "warmup", "metadata": {}}], top_k=1)
+        if settings.enable_ocr:
+            from retrieval.ocr import get_ocr_engine
+            _ = get_ocr_engine()
+        logger.info("Local models successfully warmed up!")
+    except Exception as exc:
+        logger.warning("Model pre-warming skipped or encountered non-fatal error: %s", exc)
+    yield
+
 # ── App ────────────────────────────────────────────────────────────────────
 
 app = FastAPI(
@@ -38,6 +57,7 @@ app = FastAPI(
         "and streaming chat endpoints for the Next.js frontend."
     ),
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # ── CORS ───────────────────────────────────────────────────────────────────

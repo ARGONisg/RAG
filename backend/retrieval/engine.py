@@ -3,7 +3,7 @@ import hashlib
 from typing import List, Dict
 
 # Local imports
-from .parser import extract_text_from_pdf
+from .parser import extract_text_from_file, ProgressCallback
 from .chunker import chunk_text
 from .vector_store import VectorStore
 from .hybrid import BM25Index
@@ -21,49 +21,69 @@ def _normalize_scores(scores: list[float]) -> list[float]:
     if max_s - min_s == 0: return [1.0] * len(scores)
     return [(s - min_s) / (max_s - min_s) for s in scores]
 
-def index_document(file_path: str) -> dict:
+def index_document(
+    file_path: str,
+    progress_callback: ProgressCallback = None,
+) -> dict:
     """
-    Parses a PDF, chunks it, and indexes it into both ChromaDB (Dense) and BM25 (Lexical).
+    Parses a PDF or image (with OCR), chunks it, and indexes it into
+    both ChromaDB (Dense) and BM25 (Lexical).
     """
     filename = os.path.basename(file_path)
-    
-    # 1. Parse & Chunk
-    pages = extract_text_from_pdf(file_path)
+
+    # 1. Parse (native + OCR) & Chunk
+    pages = extract_text_from_file(file_path, progress_callback=progress_callback)
+    ocr_used = any(bool(p.get("ocr_used")) for p in pages)
+    pages_processed = len(pages)
+
+    if progress_callback is not None:
+        progress_callback(
+            "indexing",
+            pages_processed,
+            pages_processed,
+            "Chunking and indexing extracted text into vector store...",
+        )
+
     raw_chunks = chunk_text(pages)
-    
+
     # 2. Format to strict schema
     processed_chunks = []
     for i, c in enumerate(raw_chunks):
         # Generate a unique deterministic hash for the chunk
         doc_hash = hashlib.md5((filename + c["text"]).encode()).hexdigest()
         chunk_id = f"{doc_hash}_{i}"
-        
+
         processed_chunks.append({
             "chunk_id": chunk_id,
             "text_content": c["text"],
             "metadata": {
                 "source_file": filename,
-                "page_number": c["page_number"]
-            }
+                "page_number": c["page_number"],
+            },
         })
-        
-    # 3. Index into storage systems
+
+    # 3. Replace any stale chunks for this filename, then index into storage systems
+    vector_store.delete_document(filename)
+    bm25_index.delete_document(filename)
     vector_store.add_chunks(processed_chunks)
     bm25_index.add_chunks(processed_chunks)
-    
+
     return {
         "status": "success",
         "filename": filename,
-        "chunks_indexed": len(processed_chunks)
+        "chunks_indexed": len(processed_chunks),
+        "ocr_used": ocr_used,
+        "pages_processed": pages_processed,
     }
 
-def get_relevant_context(query: str, top_k: int = 4) -> List[Dict]:
+def get_relevant_context(query: str, top_k: int = 4, doc_name: str | None = None) -> List[Dict]:
     """
     Retrieves candidates using Hybrid Search (Vector + BM25), fuses them, 
     and rescores with a Cross-Encoder.
+    Optionally filters by doc_name (source_file) to isolate retrieval to a specific document.
     """
-    # 1. Retrieve top-10 candidates from Vector DB
-    vec_results_raw = vector_store.search(query, top_k=10)
+    # 1. Retrieve top-10 candidates from Vector DB (restricted to doc_name if provided)
+    vec_results_raw = vector_store.search(query, top_k=10, doc_name=doc_name)
     
     candidate_pool = {}
     
@@ -84,8 +104,8 @@ def get_relevant_context(query: str, top_k: int = 4) -> List[Dict]:
                 "bm25_score": 0.0
             }
             
-    # 3. Retrieve and process top-10 from BM25
-    bm25_results = bm25_index.search(query, top_k=10)
+    # 3. Retrieve and process top-10 from BM25 (restricted to doc_name if provided)
+    bm25_results = bm25_index.search(query, top_k=10, doc_name=doc_name)
     bm25_scores = [r["bm25_score"] for r in bm25_results]
     norm_bm25_scores = _normalize_scores(bm25_scores)
     

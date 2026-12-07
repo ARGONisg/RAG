@@ -50,6 +50,17 @@ class Settings(BaseSettings):
     similarity_threshold: float = 0.0
     top_k_chunks: int = 4
 
+    # ── OCR (Cross-Platform RapidOCR PP-OCRv6 + Handwriting Rescue) ────────
+    enable_ocr: bool = True
+    ocr_dpi: int = 250
+    ocr_min_text_chars: int = 30
+    ocr_min_confidence: float = 0.40
+    ocr_embedded_images: bool = True
+    ocr_min_image_px: int = 80
+    ocr_max_image_dim: int = 2800
+    ocr_handwriting_rescue: bool = True
+    ocr_handwriting_threshold: float = 0.70
+
     # ── CORS & Server ──────────────────────────────────────────────────────
     cors_origin: str = "http://localhost:3000"
     backend_host: str = "0.0.0.0"

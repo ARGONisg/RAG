@@ -67,6 +67,11 @@ FALLBACK_RESPONSE = (
     "the relevant document has been uploaded."
 )
 
+NO_DOC_RESPONSE = (
+    "No document has been uploaded to this chat. Please upload a document "
+    "using the 'Upload Document' button to ask questions about it."
+)
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # LLM factory
@@ -153,21 +158,34 @@ async def condense_question(
 async def retrieve_context(
     standalone_query: str,
     top_k: int = 3,
+    doc_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Fetch top-k chunks from Member 1's retrieval module and discard any
-    that fall below the configured similarity threshold.
+    Fetch top-k chunks from Member 1's retrieval module.
+    Restricts search strictly to doc_name.
     """
-    raw_chunks = await get_relevant_context(standalone_query, top_k=top_k)
+    if not doc_name or not doc_name.strip():
+        logger.info("No active document for this chat session. Skipping retrieval.")
+        return []
 
+    raw_chunks = await get_relevant_context(standalone_query, top_k=top_k, doc_name=doc_name)
+    if not raw_chunks:
+        return []
+
+    # Note: Cross-Encoder (ms-marco) outputs raw logits that can be negative (-10 to +10),
+    # especially for broad/abstract queries like "summarize the document".
+    # If similarity_threshold is 0.0 (default), pass the top-k candidates to the LLM.
+    # If a custom threshold is explicitly set, filter by that value.
     threshold = settings.similarity_threshold
-    filtered = [c for c in raw_chunks if c["score"] >= threshold]
+    if threshold != 0.0:
+        filtered = [c for c in raw_chunks if c["score"] >= threshold]
+    else:
+        filtered = raw_chunks[:top_k]
 
     logger.info(
-        "Retrieval: %d raw chunks → %d above threshold (%.2f)",
+        "Retrieval: %d raw chunks → %d selected for LLM context",
         len(raw_chunks),
         len(filtered),
-        threshold,
     )
     return filtered
 
@@ -206,15 +224,20 @@ async def _mock_stream(question: str, context_block: str) -> AsyncIterator[str]:
 async def stream_answer(
     question: str,
     chunks: list[dict[str, Any]],
+    has_doc: bool = True,
 ) -> AsyncIterator[str]:
     """
-    If *chunks* is empty (nothing passed the threshold), yield a single
-    fallback message.  Otherwise inject the context into the QA prompt
-    and stream the LLM response token-by-token.
+    If *has_doc* is False, yield NO_DOC_RESPONSE.
+    If *chunks* is empty (nothing passed the threshold), yield FALLBACK_RESPONSE.
+    Otherwise inject the context into the QA prompt and stream the LLM response token-by-token.
 
     Yields:
         Individual token strings as they arrive from the LLM.
     """
+    if not has_doc:
+        yield NO_DOC_RESPONSE
+        return
+
     if not chunks:
         yield FALLBACK_RESPONSE
         return
